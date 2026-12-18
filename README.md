@@ -10,8 +10,8 @@ Toolin 是一个尚未完成的个人开发项目。它通过 Windows 本地 Bri
 
 | 组件 | 当前版本 | 下载 |
 | --- | --- | --- |
-| Windows Codex 插件（x64） | 0.1.9 | [Toolin-Codex-Plugin-0.1.9.zip](https://github.com/Moli50249/Unfinished_Toolin/raw/refs/heads/main/dist/windows/Toolin-Codex-Plugin-0.1.9.zip) |
-| Android Toolin（ARM64） | 0.1.7 | [Toolin-0.1.7.apk](https://github.com/Moli50249/Unfinished_Toolin/raw/refs/heads/main/dist/android/Toolin-0.1.7.apk) |
+| Windows Codex 插件（x64） | 0.1.9 | [Toolin-Codex-Plugin-0.1.9.zip](https://raw.githubusercontent.com/Moli50249/Unfinished_Toolin/refs/heads/main/dist/windows/Toolin-Codex-Plugin-0.1.9.zip) |
+| Android Toolin（ARM64） | 0.1.7 | [Toolin-0.1.7.apk](https://raw.githubusercontent.com/Moli50249/Unfinished_Toolin/refs/heads/main/dist/android/Toolin-0.1.7.apk) |
 | 文件校验 | SHA-256 | [SHA256SUMS.txt](dist/SHA256SUMS.txt) |
 
 建议使用表中的配套版本。Android APK 为调试签名构建，最低支持 Android 10（API 29），不是 Google Play 正式发布包。Windows ZIP 内含插件清单、启动脚本、Bridge 和后台守护程序。
