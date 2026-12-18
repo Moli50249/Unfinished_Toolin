@@ -1,0 +1,13 @@
+[package]
+name = "toolin-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+toolin-core.workspace = true
+serde_json_canonicalizer = "0.3.2"

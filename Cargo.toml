@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/toolin-core",
+    "crates/toolin-protocol",
+    "crates/toolin-crypto",
+    "crates/toolin-sync",
+    "crates/toolin-bridge",
+    "crates/toolin-ffi",
+]
+
+[workspace.package]
+version = "0.1.9"
+edition = "2021"
+rust-version = "1.93"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+uuid = { version = "1.18", features = ["serde", "v4"] }
+sha2 = "0.10"
+zeroize = "1.8"
+toolin-core = { path = "crates/toolin-core" }
+toolin-protocol = { path = "crates/toolin-protocol" }
+toolin-crypto = { path = "crates/toolin-crypto" }
+toolin-sync = { path = "crates/toolin-sync" }

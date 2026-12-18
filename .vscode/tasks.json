@@ -1,0 +1,28 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Toolin Android: 构建并检查调试 APK",
+      "type": "process",
+      "command": "bash",
+      "args": ["${workspaceFolder}/scripts/build-apk.sh"],
+      "windows": {
+        "command": "powershell.exe",
+        "args": ["-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File", "${workspaceFolder}/scripts/build-android.ps1"]
+      },
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "Toolin Android: 安装到已连接设备",
+      "type": "process",
+      "command": "bash",
+      "args": ["${workspaceFolder}/scripts/build-apk.sh", "--install"],
+      "windows": {
+        "command": "powershell.exe",
+        "args": ["-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File", "${workspaceFolder}/scripts/build-android.ps1", "-Install"]
+      },
+      "problemMatcher": []
+    }
+  ]
+}

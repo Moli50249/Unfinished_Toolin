@@ -1,0 +1,20 @@
+{
+  "name": "toolin-local",
+  "interface": {
+    "displayName": "Toolin Local"
+  },
+  "plugins": [
+    {
+      "name": "toolin",
+      "source": {
+        "source": "local",
+        "path": "./releases/0.1.9/toolin"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

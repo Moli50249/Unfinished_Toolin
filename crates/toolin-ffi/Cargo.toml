@@ -1,0 +1,21 @@
+[package]
+name = "toolin-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+toolin-crypto.workspace = true
+toolin-protocol.workspace = true
+uniffi = "0.31"
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "toolin-bindgen"
+path = "src/bin/bindgen.rs"
+required-features = ["bindgen"]

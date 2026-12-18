@@ -1,0 +1,16 @@
+[package]
+name = "toolin-sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cap-std = "4.0"
+cap-fs-ext = "4.0"
+serde.workspace = true
+sha2.workspace = true
+toolin-core.workspace = true
+toolin-protocol.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
