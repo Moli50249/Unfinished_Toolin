@@ -28,8 +28,12 @@ impl Rpc {
             return Err(ErrorCode::ExecUnavailable);
         }
         let mut command = Command::new(exe);
+        command.args(["app-server", "--stdio"]);
+        Self::start(command, root).await
+    }
+
+    async fn start(mut command: Command, root: &Path) -> Result<Self, ErrorCode> {
         command
-            .args(["app-server", "--stdio"])
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -104,6 +108,8 @@ pub struct HistoryReader {
     exe: PathBuf,
     root: PathBuf,
     rpc: Mutex<Option<Rpc>>,
+    #[cfg(test)]
+    pub(crate) fixture: bool,
 }
 
 enum Query<'a> {
@@ -123,6 +129,8 @@ impl HistoryReader {
             exe,
             root: root.into(),
             rpc: Mutex::new(None),
+            #[cfg(test)]
+            fixture: false,
         })
     }
 
@@ -158,7 +166,7 @@ impl HistoryReader {
             // Drop the subprocess on a deadline or corrupt frame; never reuse a partial read.
             let mut rpc = match lock.take() {
                 Some(rpc) => rpc,
-                None => Rpc::open(&self.exe, &self.root).await?,
+                None => self.open().await?,
             };
             let result = self.call(&mut rpc, workspace_id, query).await;
             if result.is_ok() || matches!(result, Err(ErrorCode::WorkspaceOutOfBounds)) {
@@ -168,6 +176,22 @@ impl HistoryReader {
         })
         .await
         .map_err(|_| ErrorCode::ExecUnavailable)?
+    }
+
+    async fn open(&self) -> Result<Rpc, ErrorCode> {
+        #[cfg(test)]
+        if self.fixture {
+            let mut command = Command::new(&self.exe);
+            command
+                .args([
+                    "--exact",
+                    "ipc::tests::history_child_fixture",
+                    "--nocapture",
+                ])
+                .env("TOOLIN_HISTORY_FIXTURE", "1");
+            return Rpc::start(command, &self.root).await;
+        }
+        Rpc::open(&self.exe, &self.root).await
     }
 
     async fn call(
@@ -374,6 +398,49 @@ pub(crate) fn bounded_text(value: &str, max: usize) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_child_fixture() {
+        use std::io::{BufRead, Write};
+        if std::env::var("TOOLIN_HISTORY_FIXTURE").as_deref() != Ok("1") {
+            return;
+        }
+        let mut reads = 0;
+        let mut stdout = std::io::stdout().lock();
+        for line in std::io::stdin().lock().lines() {
+            let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            let params = &request["params"];
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => json!({}),
+                "initialized" => continue,
+                "thread/read" => {
+                    let id = params["threadId"].as_str().unwrap();
+                    let root = std::env::current_dir().unwrap();
+                    let cwd = if id == "fixture" {
+                        root
+                    } else {
+                        root.join("other")
+                    };
+                    json!({"thread":{"id":id,"cwd":cwd}})
+                }
+                "thread/items/list" => {
+                    assert_eq!(params["threadId"], "fixture");
+                    reads += 1;
+                    let prompt = json!({"item":{"id":"prompt","type":"userMessage","content":[{"type":"text","text":"hello"}]}});
+                    let reply = json!({"item":{"id":"reply","type":"agentMessage","text":"world"}});
+                    let rows = if reads == 1 {
+                        vec![prompt]
+                    } else {
+                        vec![reply, prompt]
+                    };
+                    json!({"data":rows,"nextCursor":null})
+                }
+                _ => panic!("History should not load or modify a thread"),
+            };
+            writeln!(stdout, "{}", json!({"id":request["id"],"result":result})).unwrap();
+            stdout.flush().unwrap();
+        }
+    }
 
     #[test]
     fn rejects_other_workspaces_and_ephemeral_threads() {

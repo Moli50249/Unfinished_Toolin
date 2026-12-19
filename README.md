@@ -4,14 +4,14 @@
 
 Toolin 是一个尚未完成的个人开发项目。它通过 Windows 本地 Bridge 与 Android 客户端建立配对连接，让手机查看电脑端 Codex 会话、工作区文件，并尝试发送消息和获取执行结果。项目无需自建中转服务器，也不修改 Codex 核心程序。
 
-> 当前版本为实验性预览。手机与电脑配对、电脑会话显示到手机已在实体设备上验证；完整的双向实时同步、真实 API 回复回传及工具审批仍未完成验收。
+> 当前是会话同步预览版。此前已在实体设备上验证配对和历史读取；本版新增已保存消息推送及断线重连。桌面端逐字输出、同一会话即时双向收发及工具审批仍待验收。
 
 ## 下载
 
 | 组件 | 当前版本 | 下载 |
 | --- | --- | --- |
-| Windows Codex 插件（x64） | 0.1.9 | [Toolin-Codex-Plugin-0.1.9.zip](https://raw.githubusercontent.com/Moli50249/Unfinished_Toolin/refs/heads/main/dist/windows/Toolin-Codex-Plugin-0.1.9.zip) |
-| Android Toolin（ARM64） | 0.1.7 | [Toolin-0.1.7.apk](https://raw.githubusercontent.com/Moli50249/Unfinished_Toolin/refs/heads/main/dist/android/Toolin-0.1.7.apk) |
+| Windows Codex 插件（x64） | 0.1.10 | [Toolin-Codex-Plugin-0.1.10.zip](https://raw.githubusercontent.com/Moli50249/Unfinished_Toolin/refs/heads/main/dist/windows/Toolin-Codex-Plugin-0.1.10.zip) |
+| Android Toolin（ARM64） | 0.1.8 | [Toolin-0.1.8.apk](https://raw.githubusercontent.com/Moli50249/Unfinished_Toolin/refs/heads/main/dist/android/Toolin-0.1.8.apk) |
 | 文件校验 | SHA-256 | [SHA256SUMS.txt](dist/SHA256SUMS.txt) |
 
 建议使用表中的配套版本。Android APK 为调试签名构建，最低支持 Android 10（API 29），不是 Google Play 正式发布包。Windows ZIP 内含插件清单、启动脚本、Bridge 和后台守护程序。
@@ -22,6 +22,7 @@ Toolin 是一个尚未完成的个人开发项目。它通过 Windows 本地 Bri
 | --- | --- |
 | 设备配对、TLS 指纹、TOTP/HMAC 签名与防重放 | 已实现；手机热点联调通过 |
 | 手机查看电脑 Codex 会话及历史消息 | 已实现；实体手机已显示电脑会话 |
+| 已保存消息推送、断线重连和消息去重 | 新增；Bridge 每两秒检查一次，历史变化时才推送；本地联调测试通过 |
 | 手机输入文本、提交会话 ID、查询进度、停止请求 | 已实现调用链；真实 API 双端收发仍待复验 |
 | 官方 OpenAI API Key 与 HTTPS Responses 兼容服务 | 已实现基于电脑 Codex 配置的路由；手机显示服务地址 |
 | 工作区资料库、文件列表与小型文本预览 | 已实现，只读 |
@@ -40,9 +41,9 @@ git clone https://github.com/Moli50249/Unfinished_Toolin.git
 Set-Location Unfinished_Toolin
 
 $market = Join-Path $env:LOCALAPPDATA 'Toolin/codex-marketplace'
-$release = Join-Path $market 'releases/0.1.9'
+$release = Join-Path $market 'releases/0.1.10'
 New-Item -ItemType Directory -Force -Path (Join-Path $market '.agents/plugins') | Out-Null
-Expand-Archive -LiteralPath '.\dist\windows\Toolin-Codex-Plugin-0.1.9.zip' -DestinationPath $release
+Expand-Archive -LiteralPath '.\dist\windows\Toolin-Codex-Plugin-0.1.10.zip' -DestinationPath $release
 Copy-Item -LiteralPath '.\codex-plugin\marketplace\toolin-local.json' -Destination (Join-Path $market '.agents/plugins/marketplace.json') -Force
 codex plugin marketplace add $market
 $plugin = codex plugin add toolin@toolin-local --json | ConvertFrom-Json

@@ -40,6 +40,9 @@ const CONTROL: &str = "/v1/control";
 const DOWNLOAD: &str = "/v1/file";
 const DOWNLOAD_LIMIT: usize = 32;
 const HISTORY_FEATURE: &str = "codex.history";
+const HISTORY_STREAM_FEATURE: &str = "codex.history_stream";
+const HISTORY_REFRESH: Duration = Duration::from_secs(2);
+const STREAM_HEARTBEAT: Duration = Duration::from_secs(10);
 const PHONE_FEATURE: &str = "codex.compose";
 const API_CHECK_FEATURE: &str = "codex.api_key_check";
 
@@ -65,6 +68,7 @@ struct Shared {
     phone: Option<Arc<PhoneRunner>>,
     memory: Mutex<Memory>,
     connections: Arc<Semaphore>,
+    history_streams: Semaphore,
     downloads: Arc<Semaphore>,
     api_checks: Arc<Semaphore>,
 }
@@ -120,6 +124,7 @@ impl Bridge {
                 tickets: HashMap::new(),
             }),
             connections: Arc::new(Semaphore::new(8)),
+            history_streams: Semaphore::new(1),
             downloads: Arc::new(Semaphore::new(4)),
             api_checks: Arc::new(Semaphore::new(1)),
         });
@@ -236,6 +241,10 @@ async fn serve_socket(state: Arc<Shared>, mut socket: WebSocket) {
         match message {
             Message::Text(text) => {
                 let reply = match Envelope::decode(&text) {
+                    Ok(request) if request.kind == Kind::SessionSubscribe => {
+                        stream_history(&state, &mut socket, request).await;
+                        return;
+                    }
                     Ok(request) => handle(&state, request).await,
                     Err(toolin_protocol::WireError::Version) => make_reply(
                         &state,
@@ -246,17 +255,7 @@ async fn serve_socket(state: Arc<Shared>, mut socket: WebSocket) {
                     ),
                     Err(_) => None,
                 };
-                let Some(text) = reply.and_then(|e| e.encode().ok()) else {
-                    break;
-                };
-                if !matches!(
-                    timeout(
-                        Duration::from_secs(5),
-                        socket.send(Message::Text(text.into()))
-                    )
-                    .await,
-                    Ok(Ok(()))
-                ) {
+                if !send_envelope(&mut socket, reply).await {
                     break;
                 }
             }
@@ -264,6 +263,104 @@ async fn serve_socket(state: Arc<Shared>, mut socket: WebSocket) {
             _ => break,
         }
     }
+}
+
+async fn send_envelope(socket: &mut WebSocket, reply: Option<Envelope>) -> bool {
+    let Some(text) = reply.and_then(|e| e.encode().ok()) else {
+        return false;
+    };
+    matches!(
+        timeout(
+            Duration::from_secs(5),
+            socket.send(Message::Text(text.into()))
+        )
+        .await,
+        Ok(Ok(()))
+    )
+}
+
+fn authenticate(state: &Shared, frame: &Envelope) -> Result<String, ErrorCode> {
+    let mut memory = state.memory.lock().map_err(|_| ErrorCode::BridgeDegraded)?;
+    let (credential, replay) = memory.session.as_mut().ok_or(ErrorCode::AuthInvalidToken)?;
+    replay.verify(credential, state.device, frame, now_ms()?, Instant::now())?;
+    Ok(sha256(credential.token().as_bytes()))
+}
+
+async fn stream_history(state: &Shared, socket: &mut WebSocket, frame: Envelope) {
+    let id = frame.id;
+    let owner = match authenticate(state, &frame) {
+        Ok(owner) => owner,
+        Err(error) => {
+            send_envelope(
+                socket,
+                make_reply(state, id, Kind::Error, failure(error), None),
+            )
+            .await;
+            return;
+        }
+    };
+    if let Err(error) = push_history(state, socket, id, &owner, frame.payload).await {
+        let reply = make_reply(state, id, Kind::Error, failure(error), Some(&owner));
+        send_envelope(socket, reply).await;
+    }
+}
+
+async fn push_history(
+    state: &Shared,
+    socket: &mut WebSocket,
+    id: Uuid,
+    owner: &str,
+    payload: Value,
+) -> Result<(), ErrorCode> {
+    let req: HistoryRequest =
+        serde_json::from_value(payload).map_err(|_| ErrorCode::WorkspaceOutOfBounds)?;
+    if req.workspace_id != state.workspace.id() || req.cursor.is_some() {
+        return Err(ErrorCode::WorkspaceOutOfBounds);
+    }
+    let history = state.history.as_ref().ok_or(ErrorCode::ExecUnavailable)?;
+    let _permit = state
+        .history_streams
+        .try_acquire()
+        .map_err(|_| ErrorCode::RateLimited)?;
+    let mut previous = None;
+    let mut last_sent = Instant::now();
+    let mut next_read = tokio::time::Instant::now();
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(next_read) => {
+                if !owns_session(state, owner) { return Ok(()); }
+                let page = history.history(&req.workspace_id, &req.session_id, None).await?;
+                let update = if previous.as_ref() != Some(&page) {
+                    let reply = make_reply(state, id, Kind::SessionHistoryRes, page.clone(), Some(owner));
+                    previous = Some(page);
+                    Some(reply)
+                } else if last_sent.elapsed() >= STREAM_HEARTBEAT {
+                    Some(make_reply(state, id, Kind::Heartbeat, json!({}), Some(owner)))
+                } else {
+                    None
+                };
+                if let Some(reply) = update {
+                    if !send_envelope(socket, reply).await { return Ok(()); }
+                    last_sent = Instant::now();
+                }
+                next_read = tokio::time::Instant::now() + HISTORY_REFRESH;
+            }
+            incoming = socket.recv() => {
+                if !matches!(incoming, Some(Ok(Message::Ping(_) | Message::Pong(_)))) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+fn owns_session(state: &Shared, owner: &str) -> bool {
+    state.memory.lock().is_ok_and(|memory| {
+        memory
+            .session
+            .as_ref()
+            .is_some_and(|(credential, _)| sha256(credential.token().as_bytes()) == owner)
+    })
 }
 
 async fn handle(state: &Shared, frame: Envelope) -> Option<Envelope> {
@@ -274,13 +371,7 @@ async fn handle(state: &Shared, frame: Envelope) -> Option<Envelope> {
             Err(error) => make_reply(state, id, Kind::PairReject, failure(error), None)?,
         });
     }
-    let auth = (|| {
-        let mut memory = state.memory.lock().map_err(|_| ErrorCode::BridgeDegraded)?;
-        let (credential, replay) = memory.session.as_mut().ok_or(ErrorCode::AuthInvalidToken)?;
-        replay.verify(credential, state.device, &frame, now_ms()?, Instant::now())?;
-        Ok(sha256(credential.token().as_bytes()))
-    })();
-    let owner = match auth {
+    let owner = match authenticate(state, &frame) {
         Ok(owner) => owner,
         Err(error) => return make_reply(state, id, Kind::Error, failure(error), None),
     };
@@ -334,6 +425,7 @@ fn capabilities(state: &Shared) -> CapabilityReport {
     let mut features = vec!["workspace.readonly".into(), "file.download".into()];
     if state.history.is_some() {
         features.push(HISTORY_FEATURE.into());
+        features.push(HISTORY_STREAM_FEATURE.into());
     }
     if state.phone.is_some() {
         features.push(PHONE_FEATURE.into());
@@ -496,7 +588,6 @@ async fn dispatch(
                 phone.status(owner, req.run_id, kind == Kind::ExecCancel)?,
             ))
         }
-        Kind::SessionSubscribe => Err(ErrorCode::ExecUnavailable),
         Kind::ConfirmResponse => Err(ErrorCode::ConfirmExpired),
         Kind::FileWriteAuthorize
         | Kind::FileUploadInit
@@ -827,6 +918,146 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn paired_history_stream_pushes_changes_and_replays_latest_on_reconnect() {
+        let root = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let mut bridge = Bridge::prepare(Ipv4Addr::LOCALHOST, 23945, root.path(), Some(exe))
+            .await
+            .unwrap();
+        let state = Arc::get_mut(&mut bridge.state).unwrap();
+        state.history.as_mut().unwrap().fixture = true;
+        let workspace_id = state.workspace.id().to_owned();
+        let code = bridge.code().unwrap();
+        let pair = |code: &PairingCode| {
+            let now = now_ms().unwrap();
+            Envelope::new(
+                Kind::PairRequest,
+                now,
+                code.device_id,
+                nonce().unwrap(),
+                json!(PairRequest {
+                    pairing_token: code.pairing_token.clone(),
+                    totp_code: totp(&code.secret_b32, now).unwrap(),
+                    client_pub_info: json!({}),
+                    versions: Versions::default(),
+                }),
+            )
+        };
+        let accepted = handle(&bridge.state, pair(&code)).await.unwrap();
+        let token = accepted.payload["session_token"].as_str().unwrap();
+        let key = derive_key_from_base32(&code.secret_b32, token).unwrap();
+        let address = bridge.state.address;
+        let control = bridge.control();
+        let tls = test_tls(&bridge);
+        let server = axum_server::Handle::new();
+        let task = tokio::spawn(bridge.run(server.clone()));
+        timeout(Duration::from_secs(5), server.listening())
+            .await
+            .unwrap()
+            .unwrap();
+        let connect = || {
+            connect_async_tls_with_config(
+                format!("wss://{address}{CONTROL}"),
+                None,
+                false,
+                Some(Connector::Rustls(tls.clone())),
+            )
+        };
+        let subscribe = |session: &str, signed: bool| {
+            let mut frame = Envelope::new(
+                Kind::SessionSubscribe,
+                now_ms().unwrap(),
+                code.device_id,
+                nonce().unwrap(),
+                json!({"workspace_id":workspace_id,"session_id":session}),
+            );
+            if signed {
+                frame.session_token = Some(token.into());
+                sign(&key, Direction::Client, &mut frame).unwrap();
+            }
+            (frame.id, WsMessage::Text(frame.encode().unwrap().into()))
+        };
+        for (session, signed, expected) in [
+            ("fixture", false, "AUTH_INVALID_TOKEN"),
+            ("other", true, "WORKSPACE_OUT_OF_BOUNDS"),
+        ] {
+            let (mut conn, _) = connect().await.unwrap();
+            let (id, msg) = subscribe(session, signed);
+            conn.send(msg).await.unwrap();
+            let raw = conn.next().await.unwrap().unwrap();
+            let reply = Envelope::decode(raw.to_text().unwrap()).unwrap();
+            assert_eq!(reply.id, id);
+            assert_eq!(reply.kind, Kind::Error);
+            assert_eq!(reply.payload["code"], expected);
+        }
+        let (mut conn, _) = connect().await.unwrap();
+        let (id, msg) = subscribe("fixture", true);
+        conn.send(msg).await.unwrap();
+        for expected in [1, 2] {
+            let raw = timeout(Duration::from_secs(5), conn.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let reply = Envelope::decode(raw.to_text().unwrap()).unwrap();
+            verify_signature(&key, Direction::Server, &reply).unwrap();
+            assert_eq!(reply.id, id);
+            assert_eq!(reply.kind, Kind::SessionHistoryRes);
+            assert_eq!(
+                reply.payload["messages"].as_array().unwrap().len(),
+                expected
+            );
+        }
+        assert!(
+            timeout(HISTORY_REFRESH + Duration::from_millis(200), conn.next())
+                .await
+                .is_err()
+        );
+        conn.close(None).await.unwrap();
+        let _ = timeout(Duration::from_secs(3), conn.next()).await.unwrap();
+
+        let (mut conn, _) = connect().await.unwrap();
+        let (id, msg) = subscribe("fixture", true);
+        conn.send(msg).await.unwrap();
+        let raw = timeout(Duration::from_secs(5), conn.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let reply = Envelope::decode(raw.to_text().unwrap()).unwrap();
+        verify_signature(&key, Direction::Server, &reply).unwrap();
+        assert_eq!(reply.id, id);
+        assert_eq!(reply.payload["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(reply.payload["messages"][1]["id"], "reply");
+
+        let new_code = control.issue().unwrap();
+        assert_eq!(
+            handle(&control.state, pair(&new_code)).await.unwrap().kind,
+            Kind::PairAccept
+        );
+        let closed = timeout(Duration::from_secs(4), conn.next()).await.unwrap();
+        assert!(!matches!(closed, Some(Ok(WsMessage::Text(_)))));
+        server.shutdown();
+        task.await.unwrap().unwrap();
+    }
+
+    fn test_tls(bridge: &Bridge) -> Arc<rustls::ClientConfig> {
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(bridge.cert.clone()))
+            .unwrap();
+        #[allow(deprecated)] // Match the Bridge's Ring-backed test listener.
+        let provider = rustls::crypto::ring::default_provider();
+        Arc::new(
+            rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    }
+
+    #[tokio::test]
     async fn loopback_tls_pairing_signed_frames_and_readonly_boundary() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(temp.path().join("test.txt"), b"toolin").unwrap();
@@ -834,19 +1065,7 @@ mod tests {
             .await
             .unwrap();
         let code = bridge.code().unwrap();
-        let mut roots = rustls::RootCertStore::empty();
-        roots
-            .add(rustls::pki_types::CertificateDer::from(bridge.cert.clone()))
-            .unwrap();
-        #[allow(deprecated)] // Match the Bridge's Ring-backed test listener.
-        let provider = rustls::crypto::ring::default_provider();
-        let tls = Arc::new(
-            rustls::ClientConfig::builder_with_provider(Arc::new(provider))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
-        );
+        let tls = test_tls(&bridge);
         let port = bridge.state.address.port();
         let ws_id = bridge.state.workspace.id().to_string();
         let handle = axum_server::Handle::new();

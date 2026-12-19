@@ -70,7 +70,7 @@ import com.toolin.app.data.ws.BridgeCredential
 import com.toolin.app.data.ws.PairResult
 import com.toolin.app.data.ws.CodexHistory
 import com.toolin.app.data.ws.CodexMessage
-import com.toolin.app.data.ws.CodexPage
+import com.toolin.app.data.ws.ConversationHistory
 import com.toolin.app.data.ws.CodexSession
 import com.toolin.app.data.ws.PhoneRun
 import com.toolin.app.data.ws.WorkspaceLink
@@ -131,14 +131,15 @@ internal fun ToolinApp(window: Window) {
     }
     val active = credential?.takeIf { it.endpoint == draft?.address(channel) }
     var link by remember(active) { mutableStateOf<WorkspaceLink?>(null) }
+    var reachable by remember(active) { mutableStateOf(false) }
     val workspace = link?.id
-    val connected = link != null
+    val connected = reachable && link != null
     val canReadCodex = link?.codexHistory == true
     val canComposeCodex = link?.let { it.codexCompose && it.apiProvider != null } == true
-    var sessions by remember(workspace) { mutableStateOf<List<CodexSession>?>(null) }
-    var sessionError by remember(workspace) { mutableStateOf(false) }
-    var selectedId by remember(workspace) { mutableStateOf<String?>(null) }
-    var newChat by remember(workspace) { mutableStateOf(false) }
+    var sessions by remember(active, workspace) { mutableStateOf<List<CodexSession>?>(null) }
+    var sessionError by remember(active, workspace) { mutableStateOf(false) }
+    var selectedId by remember(active, workspace) { mutableStateOf<String?>(null) }
+    var newChat by remember(active, workspace) { mutableStateOf(false) }
     var run by remember(active) { mutableStateOf<PhoneRun?>(null) }
     var runPrompt by remember(active) { mutableStateOf("") }
     var followRun by remember(active) { mutableStateOf(false) }
@@ -154,14 +155,11 @@ internal fun ToolinApp(window: Window) {
     } else rows
     val selected = if (newChat) null else visibleSessions.firstOrNull { it.id == selectedId } ?: visibleSessions.firstOrNull()
     val draftKey = selected?.id ?: "new"
-    var newest by remember(workspace, selected?.id) { mutableStateOf<CodexPage?>(null) }
-    var older by remember(workspace, selected?.id) { mutableStateOf<List<CodexMessage>>(emptyList()) }
-    var historyError by remember(workspace, selected?.id) { mutableStateOf(false) }
-    var olderCursor by remember(workspace, selected?.id) { mutableStateOf<String?>(null) }
-    var hasOlderPages by remember(workspace, selected?.id) { mutableStateOf(false) }
-    var loadingOlder by remember(workspace, selected?.id) { mutableStateOf(false) }
-    val next = (if (hasOlderPages) olderCursor else newest?.next)?.takeIf { older.size < 300 }
-    val persisted = older.filterNot { old -> newest?.recent?.any { it.id == old.id } == true } + newest?.recent.orEmpty()
+    var history by remember(active, workspace, selected?.id) { mutableStateOf(ConversationHistory()) }
+    var historyError by remember(active, workspace, selected?.id) { mutableStateOf(false) }
+    var loadingOlder by remember(active, workspace, selected?.id) { mutableStateOf(false) }
+    val next = history.next
+    val persisted = history.messages
     val displayedRun = run?.takeIf { (it.session != null && it.session == selected?.id) || (it.session == null && newChat && followRun) }
     val visible = if (displayedRun != null) {
         val latestUser = persisted.lastOrNull(CodexMessage::fromUser)?.text
@@ -211,7 +209,7 @@ internal fun ToolinApp(window: Window) {
         }
     }
     fun send(draft: DraftSend) {
-        if (active == null || workspace == null || !canComposeCodex || sending || run?.active == true) return
+        if (active == null || workspace == null || !connected || !canComposeCodex || sending || run?.active == true) return
         pending = draft
         sending = true
         scope.launch {
@@ -252,7 +250,9 @@ internal fun ToolinApp(window: Window) {
     LaunchedEffect(active, retryCount, lifecycle) {
         if (active != null) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                link = queryBridge(active, "device.status", JSONObject(), "device.status")?.let { WorkspaceLink.parse(it) }
+                val result = queryBridge(active, "device.status", JSONObject(), "device.status")?.let { WorkspaceLink.parse(it) }
+                reachable = result != null
+                if (result != null) link = result
                 delay(15_000)
             }
         }
@@ -267,14 +267,27 @@ internal fun ToolinApp(window: Window) {
             }
         }
     }
-    LaunchedEffect(active, workspace, selected?.id, screen, tab, retryCount, lifecycle) {
+    val canWatchHistory = link?.historyStream == true
+    LaunchedEffect(active, workspace, selected?.id, canWatchHistory, screen, tab, retryCount, lifecycle) {
         if (active != null && workspace != null && selected != null && screen == Screen.Main && tab == ToolinTab.Tasks) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var retryDelay = 1_000L
                 while (true) {
-                    val result = CodexHistory.messages(active, workspace, selected.id)
-                    historyError = result == null
-                    if (result != null) newest = result
-                    delay(5_000)
+                    if (canWatchHistory) {
+                        CodexHistory.watch(active, workspace, selected.id).collect { page ->
+                            history = history.update(page)
+                            historyError = false
+                            retryDelay = 1_000L
+                        }
+                        historyError = true
+                        delay(retryDelay)
+                        retryDelay = (retryDelay * 2).coerceAtMost(10_000)
+                    } else {
+                        val result = CodexHistory.messages(active, workspace, selected.id)
+                        historyError = result == null
+                        if (result != null) history = history.update(result)
+                        delay(5_000)
+                    }
                 }
             }
         }
@@ -286,11 +299,7 @@ internal fun ToolinApp(window: Window) {
             try {
                 val result = CodexHistory.messages(active, workspace, selected.id, next)
                 if (result == null) message("暂未读到更早的消息，请重试。")
-                else {
-                    older = (result.recent + older).distinctBy(CodexMessage::id)
-                    hasOlderPages = true
-                    olderCursor = result.next?.takeUnless { it == next }
-                }
+                else history = history.prepend(next, result)
             } finally { loadingOlder = false }
         }
     }
@@ -481,15 +490,15 @@ internal fun ToolinApp(window: Window) {
                         }
                     }
                     if (tab == ToolinTab.Tasks) {
-                        if (!connected) ConnectionNotice(channel, { channels = true }, onRetry)
+                        if (!connected && workspace == null) ConnectionNotice(channel, { channels = true }, onRetry)
                         ConversationPane(selected, visible, canReadCodex, connected, sessions != null, sessionError,
-                            newest != null, historyError, next != null, loadingOlder, onRetry, ::loadOlder,
+                            history.newest != null, historyError, next != null, loadingOlder, onRetry, ::loadOlder,
                             newChat = newChat, phoneStatus = displayedRun?.status ?: run?.takeIf { it.active && followRun }?.status,
                             phoneProgress = displayedRun?.progress ?: run?.takeIf { it.active && followRun }?.progress,
                             openDrawer = { scope.launch { drawer.open() } }, modifier = Modifier.weight(1f))
-                        if (connected) CodexComposer(
+                        CodexComposer(
                             value = drafts[draftKey].orEmpty(), change = { drafts[draftKey] = it.take(8_000) },
-                            ready = canComposeCodex && hasKey, keyConfigured = hasKey,
+                            connected = connected, ready = canComposeCodex && hasKey, keyConfigured = hasKey,
                             sending = sending, busy = run?.active == true, cancelling = cancelling,
                             configureApiKey = { open(Screen.Key) },
                             send = ::prepareSend,

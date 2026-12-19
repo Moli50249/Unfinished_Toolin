@@ -1,2 +1,4 @@
 a36343b92c47045f538c44d0ec18619d2c2816fa259cc4b601e9df7d9c9aaa2c  android/Toolin-0.1.7.apk
+4d334d7aad2c8d659e9419513591b546c33b0e39e5569e5e610ba58948aee35b  android/Toolin-0.1.8.apk
 ded730f9291f872e40cbd0d4a431605c3972627a707f9e21b5ba4c30bf319b93  windows/Toolin-Codex-Plugin-0.1.9.zip
+114d52d45dbfe7638273cda5c52af7f2ec36c0dfbe2a83097fef01c7fe8cd635  windows/Toolin-Codex-Plugin-0.1.10.zip

@@ -1,11 +1,13 @@
 package com.toolin.app.data.ws
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.mapNotNull
 import org.json.JSONObject
 
 internal data class WorkspaceLink(
     val id: String, val codexHistory: Boolean, val codexCompose: Boolean,
     val apiKeyCheck: Boolean = false, val apiProvider: String? = null,
+    val historyStream: Boolean = false,
 ) {
     companion object {
         fun parse(status: JSONObject): WorkspaceLink? {
@@ -14,7 +16,8 @@ internal data class WorkspaceLink(
             val features = status.optJSONArray("features")
             val names = if (features == null) emptyList() else (0 until features.length()).map { features.optString(it) }
             val provider = status.optString("api_provider").takeIf { !status.isNull("api_provider") && it.isNotBlank() }
-            return WorkspaceLink(id, "codex.history" in names, "codex.compose" in names, "codex.api_key_check" in names, provider)
+            return WorkspaceLink(id, "codex.history" in names, "codex.compose" in names,
+                "codex.api_key_check" in names, provider, "codex.history_stream" in names)
         }
     }
 }
@@ -22,6 +25,34 @@ internal data class WorkspaceLink(
 internal data class CodexSession(val id: String, val title: String, val status: String, val phoneOwned: Boolean = false)
 internal data class CodexMessage(val id: String, val fromUser: Boolean, val text: String, val truncated: Boolean)
 internal data class CodexPage(val recent: List<CodexMessage>, val next: String?)
+internal data class ConversationHistory(
+    val newest: CodexPage? = null,
+    private val earlier: List<CodexMessage> = emptyList(),
+    private val before: String? = null,
+) {
+    val messages get() = earlier + newest?.recent.orEmpty()
+    val next get() = before?.takeIf { earlier.size < 300 }
+
+    fun update(page: CodexPage): ConversationHistory {
+        if (page == newest) return this
+        val first = page.recent.firstOrNull()?.id
+        val current = messages
+        val overlap = current.indexOfFirst { it.id == first }
+        // When the latest window has moved past the cache, paginate from the new
+        // cursor rather than combining two windows with an invisible gap.
+        if (overlap <= 0) return ConversationHistory(page, before = page.next)
+        val recentIds = page.recent.mapTo(hashSetOf(), CodexMessage::id)
+        return ConversationHistory(page, current.take(overlap).filterNot { it.id in recentIds }.takeLast(300), before)
+    }
+
+    fun prepend(requested: String, page: CodexPage): ConversationHistory {
+        if (requested != next) return this
+        val shown = messages.mapTo(hashSetOf(), CodexMessage::id)
+        return copy(earlier = (page.recent.filterNot { it.id in shown } + earlier).takeLast(300),
+            before = page.next?.takeUnless { it == requested })
+    }
+}
+
 internal data class PhoneRun(
     val id: String,
     val session: String?,
@@ -47,6 +78,10 @@ internal object CodexHistory {
         if (cursor != null) body.put("cursor", cursor)
         return queryBridge(credential, "session.history.req", body, "session.history.res")?.let { parseMessages(it, id) }
     }
+
+    fun watch(credential: BridgeCredential, workspace: String, id: String) =
+        BridgeClient.historyStream(credential, JSONObject().put("workspace_id", workspace).put("session_id", id))
+            .mapNotNull { parseMessages(it, id) }
 
     suspend fun send(
         credential: BridgeCredential, workspace: String, id: String, text: String,

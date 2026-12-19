@@ -1,6 +1,9 @@
 package com.toolin.app
 
 import com.toolin.app.data.ws.CodexHistory
+import com.toolin.app.data.ws.CodexMessage
+import com.toolin.app.data.ws.CodexPage
+import com.toolin.app.data.ws.ConversationHistory
 import com.toolin.app.data.ws.WorkspaceLink
 import com.toolin.app.ui.MessageBlock
 import com.toolin.app.ui.messageBlocks
@@ -16,10 +19,37 @@ class CodexConversationTest {
         val base = JSONObject("""{"status":"online","workspace_id":"workspace","features":["codex.history"]}""")
         assertTrue(WorkspaceLink.parse(base)!!.codexHistory)
         assertFalse(WorkspaceLink.parse(base)!!.codexCompose)
-        val available = JSONObject("""{"status":"online","workspace_id":"workspace","features":["codex.history","codex.compose"],"api_provider":"fixture.test"}""")
+        assertFalse(WorkspaceLink.parse(base)!!.historyStream)
+        val available = JSONObject("""{"status":"online","workspace_id":"workspace","features":["codex.history","codex.compose","codex.history_stream"],"api_provider":"fixture.test"}""")
         assertTrue(WorkspaceLink.parse(available)!!.codexCompose)
+        assertTrue(WorkspaceLink.parse(available)!!.historyStream)
         assertEquals("fixture.test", WorkspaceLink.parse(available)!!.apiProvider)
         assertNull(WorkspaceLink.parse(available.put("status", "offline")))
+    }
+
+    @Test fun historyReconnectMergesByIdAndRetainsLoadedOlderPages() {
+        val one = CodexMessage("1", true, "same", false)
+        val two = CodexMessage("2", true, "same", false)
+        val three = CodexMessage("3", false, "partial", false)
+        val complete = three.copy(text = "complete")
+        val four = CodexMessage("4", false, "next", false)
+        val first = CodexPage(listOf(two, three), "older")
+        val history = ConversationHistory().update(first).prepend("older", CodexPage(listOf(one, two), null))
+        assertEquals(history, history.update(first))
+        val reconnected = history.update(CodexPage(listOf(complete, four), "new-cursor"))
+        assertEquals(listOf(one, two, complete, four), reconnected.messages)
+        assertNull(reconnected.next)
+    }
+
+    @Test fun disconnectedWindowDoesNotHideAHistoryGapOrApplyAnOldCursor() {
+        val old = CodexMessage("old", true, "old", false)
+        val recent = CodexMessage("recent", false, "recent", false)
+        val history = ConversationHistory().update(CodexPage(listOf(old), "old-cursor"))
+            .update(CodexPage(listOf(recent), "new-cursor"))
+        assertEquals(listOf(recent), history.messages)
+        assertEquals("new-cursor", history.next)
+        assertEquals(history, history.prepend("old-cursor", CodexPage(listOf(old), null)))
+        assertEquals(listOf(old, recent), history.prepend("new-cursor", CodexPage(listOf(old, recent), null)).messages)
     }
 
     @Test fun onlyTheAcceptedJobCanUpdateTheComposerAndItsReplies() {

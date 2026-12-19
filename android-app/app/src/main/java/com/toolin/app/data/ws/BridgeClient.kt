@@ -22,6 +22,10 @@ import javax.net.ssl.SSLException
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel as FlowChannel
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -96,6 +100,40 @@ internal object BridgeClient {
         if (response.optString("type") != expected || !verifyServerFrame(response.toString(), credential.secret, credential.token)) return null
         return response.optJSONObject("payload")
     }
+
+    fun historyStream(credential: BridgeCredential, payload: JSONObject) = callbackFlow {
+        if (!nativeAvailable) { close(); return@callbackFlow }
+        val frame = envelope(credential.device, "session.subscribe", payload, System.currentTimeMillis())
+        val wire = signClientFrame(frame.toString(), credential.secret, credential.token)
+        if (wire == null) { close(); return@callbackFlow }
+        val id = frame.getString("id")
+        val client = client(credential.pin).newBuilder().pingInterval(10, TimeUnit.SECONDS).build()
+        val socket = client.newWebSocket(Request.Builder().url("wss://${credential.endpoint}/v1/control").build(), object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (!webSocket.send(wire)) close()
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val response = if (text.length <= 262_144) runCatching { JSONObject(text) }.getOrNull() else null
+                if (response == null || response.optInt("v") != 1 || response.optString("id") != id ||
+                    response.optString("device_id") != credential.device ||
+                    !verifyServerFrame(text, credential.secret, credential.token)) { close(); return }
+                when (response.optString("type")) {
+                    "session.history.res" -> response.optJSONObject("payload")?.let { trySend(it) } ?: close()
+                    "heartbeat" -> Unit
+                    else -> close()
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { close() }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { close() }
+        })
+        awaitClose {
+            socket.cancel()
+            client.connectionPool.evictAll()
+            client.dispatcher.executorService.shutdown()
+        }
+    }.buffer(FlowChannel.CONFLATED)
 
     suspend fun preview(credential: BridgeCredential, workspace: String, path: String): String? {
         val body = JSONObject().put("workspace_id", workspace).put("path", path)

@@ -8,7 +8,7 @@
       "name": "toolin",
       "source": {
         "source": "local",
-        "path": "./releases/0.1.9/toolin"
+        "path": "./releases/0.1.10/toolin"
       },
       "policy": {
         "installation": "AVAILABLE",

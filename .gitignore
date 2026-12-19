@@ -3,9 +3,11 @@
 !/dist/windows/
 /dist/windows/*
 !/dist/windows/Toolin-Codex-Plugin-0.1.9.zip
+!/dist/windows/Toolin-Codex-Plugin-0.1.10.zip
 !/dist/android/
 /dist/android/*
 !/dist/android/Toolin-0.1.7.apk
+!/dist/android/Toolin-0.1.8.apk
 !/dist/SHA256SUMS.txt
 /android-app/.gradle/
 /android-app/.kotlin/

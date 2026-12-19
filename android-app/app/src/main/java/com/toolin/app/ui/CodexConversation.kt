@@ -48,7 +48,7 @@ internal fun StatusMark(connected: Boolean) {
 
 @Composable
 internal fun CodexComposer(
-    value: String, change: (String) -> Unit, ready: Boolean, keyConfigured: Boolean,
+    value: String, change: (String) -> Unit, connected: Boolean, ready: Boolean, keyConfigured: Boolean,
     sending: Boolean, busy: Boolean, cancelling: Boolean, configureApiKey: () -> Unit,
     send: () -> Unit, stop: () -> Unit,
 ) {
@@ -67,9 +67,10 @@ internal fun CodexComposer(
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(when {
+                    !connected -> "电脑未连接，仍可编辑草稿。"
                     !keyConfigured -> "配置 API Key 后发送；草稿会保留。"
                     !ready -> "更新电脑端插件后发送；草稿会保留。"
-                    else -> "与电脑端 Codex 共用此会话"
+                    else -> "由电脑端 Codex 处理"
                 }, Modifier.weight(1f).padding(top = 5.dp, start = 3.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall)
@@ -136,7 +137,7 @@ internal fun ConversationPane(
             if (hasOlder) TextButton(onClick = loadOlder, enabled = !loadingOlder) { Text("加载更早消息") }
             return
         }
-        if (failed) SupportingText("最近一次刷新失败，以下是已读取的消息。")
+        if (failed || !connected) SupportingText("正在尝试重新同步，以下是已读取的消息。")
         key(session?.id ?: "pending") {
             val scroll = rememberLazyListState()
             LaunchedEffect(rows.lastOrNull()?.id) {
